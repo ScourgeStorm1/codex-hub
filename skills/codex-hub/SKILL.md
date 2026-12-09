@@ -16,7 +16,7 @@ description: >-
 ## 一、MCP 工具接口（9 工具）
 
 1. **`codex_run`**（`destructiveHint: true`, `openWorldHint: true`）
-   - 必填 `cwd`、`prompt`；可选 `title`、`agyConversationId`、`agyConversationTitle`、`sandbox`（`"workspace-write"` 默认 / `"read-only"` / `"danger-full-access"`）、`model`、`effort`（`"low"`/`"medium"`/`"high"`/`"xhigh"`）、`worktree`（默认 `false`）、`images`（最多 8 张本地绝对路径，`-i`）、`ephemeral`（默认 `false`；默认持久化留档，仅明确要无痕探针时传 `true`）、`timeoutMs`（`5000..1200000`）、`waitSeconds`（`0..120`，不传同步阻塞，`0` 秒返 `jobId`）。
+   - 必填 `cwd`、`prompt`；可选 `title`、`agyConversationId`、`agyConversationTitle`、`sandbox`（`"workspace-write"` 默认 / `"read-only"` / `"danger-full-access"`）、`model`、`effort`（`"low"`/`"medium"`/`"high"`/`"xhigh"`）、`worktree`（默认 `false`）、`images`（最多 8 张本地绝对路径，`-i`）、`ephemeral`（默认 `false`；默认持久化留档，仅明确要无痕探针时传 `true`）、`timeoutMs`（`0` 表示不限时；不传 `waitSeconds` 时自动异步并立即返 `jobId`，显式传 `1..120` 仍按该窗口等待；否则 `5000..1200000`，默认 `1200000`）、`waitSeconds`（`0..120`，不传同步阻塞，`0` 秒返 `jobId`）。
    - 终态：`{ ok, jobId, sessionId, agyRootConversationId, agyCallerKind, title, finalMessage, filesChanged, unattributedChanges, attribution, usage, durationMs, exitCode, activeSessionCount, activeSessions }`。
 2. **`codex_resume`**（`destructiveHint: true`, `openWorldHint: true`）
    - 必填 `sessionId`、`prompt`；可选 `model`、`effort`（**默认禁传以保前缀缓存**；续跑永不重传 `-C`/`-s`）、`images`、`fork`（`true` 时调 `codex exec fork` 从暖缓存分叉新子会话不改父会话，仅此时可传 `title`/`worktree`/`ephemeral`）、`timeoutMs`、`waitSeconds`。终态附 `cumulativeUsage` 与 `forkedFromSessionId`。
@@ -33,6 +33,7 @@ description: >-
 
 - **OS 级 SQLite 准入锁（同步/异步共用，满额直拒不排队）**：`ERR_SLOTS_FULL`（全局 3 槽优先于 `ERR_SESSION_BUSY`）、`ERR_WORKTREE_BUSY`（同物理工作树单写锁 / `danger-full-access` 全局独占写；`codex_review` 与 `read-only` 不占写锁）、`ERR_SESSION_BUSY`、`ERR_SESSION_HAS_ACTIVE_JOB`、`ERR_NOT_GIT_REPO`、`CODEX_CLI_MISSING`、`CODEX_AUTH_REQUIRED`。
 - **并行铁律**：同工作树同时仅 1 写任务（第二写任务传 `worktree: true` 或改只读）；有写任务运行时主控不改同工作树、全部结束再跑全套测试；用 `codex_wait(..., mode: "any")` 回收不用 `sleep`；遇 `ERR_SLOTS_FULL`/`ERR_WORKTREE_BUSY` 不盲目重试；同会话运行中不发新指令（先 `codex_cancel` 再 `codex_resume`）；确需跨轮挂起须列出 `jobId`。
+- **不限时任务**：`timeoutMs: 0` 关闭执行超时；不传 `waitSeconds` 时自动异步并立即返 `jobId`，显式传 `1..120` 仍等待该窗口。此后用 `codex_wait` 轮询（同步 MCP 调用会被宿主 1260 秒请求超时取消），停止仍走 `codex_cancel`。
 - **改动归属与会话治理**：`item.completed` 进 `filesChanged`，快照未归属进 `unattributedChanges`（不混入 `filesTouched`）；收活先核白名单防越界；结合 `activeSessions` 自主留存、结案 `codex_archive` 或删废弃测试 `codex_delete`。
 - **主对话直调 vs Subagent 分流**：默认主对话直调；仅预计 **≥3 轮改-测-返工**、**并行 ≥3 任务**或主上下文很长时才派 `self` Subagent；**硬禁令**：凡依赖本对话宿主约束或用户决定的任务，任何情况都不交 Subagent。
 

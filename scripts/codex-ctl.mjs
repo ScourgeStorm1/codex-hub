@@ -42,6 +42,10 @@ Usage:
   node scripts/codex-ctl.mjs archive <sessionId> [--json]
   node scripts/codex-ctl.mjs unarchive <sessionId> [--json]
   node scripts/codex-ctl.mjs delete <sessionId> [--json]
+
+  --timeout 0 disables the execution timeout; run/resume/fork/review then return a
+  jobId immediately when --wait-seconds is omitted (an explicit --wait-seconds 1..120
+  still waits), and the job must be polled with \`wait\` (or codex_wait over MCP).
 `);
 }
 

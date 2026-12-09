@@ -1060,6 +1060,41 @@ async function main() {
       return `${requiredLibExports.length} core exports verified; ${importedNames.length} dashboard imports (incl. listDashboardJobs, cancelCodexJob) + verifyManifestBundleReady matched`;
     });
 
+    await runCheck('1.Static', 'Timeout contract: 0 = unlimited, finite bounds, env default', () => {
+      const unlimited = lib.validateRunParams({ cwd: REPO_ROOT, prompt: 'test', timeoutMs: 0 });
+      assert.equal(unlimited.timeoutMs, 0);
+      assert.equal(unlimited.waitSeconds, 0, 'an unlimited timeout without waitSeconds must return a jobId immediately');
+
+      const unlimitedResume = lib.validateResumeParams({ sessionId: 'deadbeef-0000-4000-8000-000000000001', prompt: 'test', timeoutMs: 0 });
+      assert.equal(unlimitedResume.timeoutMs, 0);
+      assert.equal(unlimitedResume.waitSeconds, 0);
+
+      const explicitWait = lib.validateRunParams({ cwd: REPO_ROOT, prompt: 'test', timeoutMs: 0, waitSeconds: 30 });
+      assert.equal(explicitWait.timeoutMs, 0);
+      assert.equal(explicitWait.waitSeconds, 30, 'an explicit waitSeconds must still be honored');
+
+      const max = lib.validateRunParams({ cwd: REPO_ROOT, prompt: 'test', timeoutMs: 1_200_000 });
+      assert.equal(max.timeoutMs, 1_200_000);
+
+      for (const bad of [4_999, -1, 1_200_001, 1.5]) {
+        assert.throws(
+          () => lib.validateRunParams({ cwd: REPO_ROOT, prompt: 'test', timeoutMs: bad }),
+          /timeoutMs/,
+        );
+      }
+
+      const libUrl = pathToFileURL(path.join(REPO_ROOT, 'scripts', 'lib-codex-native.mjs')).href;
+      const script = `import { DEFAULT_TIMEOUT_MS, validateRunParams } from ${JSON.stringify(libUrl)}; const p = validateRunParams({ cwd: ${JSON.stringify(REPO_ROOT)}, prompt: 'x' }); console.log(JSON.stringify({ d: DEFAULT_TIMEOUT_MS, t: p.timeoutMs, w: p.waitSeconds }));`;
+      const out = execFileSync(process.execPath, ['--input-type=module', '-e', script], {
+        encoding: 'utf8',
+        env: { ...process.env, CODEX_HUB_DEFAULT_TIMEOUT_MS: '0' },
+        windowsHide: true,
+      });
+      const envDefault = JSON.parse(out.trim());
+      assert.deepEqual(envDefault, { d: 0, t: 0, w: 0 }, 'CODEX_HUB_DEFAULT_TIMEOUT_MS=0 must make unlimited the default');
+      return '0 disables; finite range 5000..1200000; explicit waitSeconds honored; env default 0 honored';
+    });
+
     // =========================================================================
     // 2. P0-1 & Regression 4: Windows Launcher Guard & npm Shim Parser
     // =========================================================================
@@ -2066,7 +2101,7 @@ async function main() {
         ['codex_run', { cwd: REPO_ROOT, prompt: 'test', sandbox: 'root-all' }, 'invalid sandbox enum'],
         ['codex_run', { cwd: REPO_ROOT, prompt: 'test', worktree: 'false' }, 'string "false" worktree'],
         ['codex_list', { unexpectedFlag: true }, 'unknown param'],
-        ['codex_run', { cwd: REPO_ROOT, prompt: 'test', timeoutMs: 99999999 }, 'out-of-range timeoutMs'],
+        ['codex_run', { cwd: REPO_ROOT, prompt: 'test', timeoutMs: 4999 }, 'out-of-range timeoutMs'],
         ['codex_run', { cwd: REPO_ROOT, prompt: 'test', waitSeconds: 121 }, 'out-of-range waitSeconds'],
         ['codex_run', { cwd: REPO_ROOT, prompt: 'test', waitSeconds: '0' }, 'non-integer string waitSeconds'],
         ['codex_wait', { jobIds: [] }, 'empty jobIds array'],
@@ -3332,6 +3367,101 @@ async function main() {
           await client.stop();
         }
         return `sync omission, waitSeconds:0, fast-job idempotent re-read, any/all/0/timeout/unknown jobId, async resume & codex_list.jobs all passed`;
+      });
+
+      // 10.1b timeoutMs:0 disables the timer, forces async, and still cancels cleanly
+      await runCheck('10.Async-Tools', 'timeoutMs:0 skips the timer, forces async, and releases the worktree lock on cancel', async () => {
+        const sb = createIsolatedAsyncSandbox('unlimited');
+        const ws = path.join(sb.workspacesDir, 'ws');
+        fs.mkdirSync(ws, { recursive: true });
+        const convId = crypto.randomUUID();
+        const client = await spawnInitedMcp(sb.env);
+        try {
+          const t0 = Date.now();
+          const unlimited = await client.callTool('codex_run', {
+            cwd: ws,
+            sandbox: 'workspace-write',
+            title: 'unlimited-job',
+            agyConversationId: convId,
+            timeoutMs: 0,
+            prompt: makeMockPrompt({ delayMs: 2500, finalMessage: 'UNLIMITED_DONE' }),
+          });
+          assert.equal(unlimited.data.ok, true);
+          assert.equal(unlimited.data.status, 'running', 'timeoutMs:0 must force async');
+          assert.ok(typeof unlimited.data.jobId === 'string' && unlimited.data.jobId.startsWith('job_'));
+          assert.ok(Date.now() - t0 < 3000, 'timeoutMs:0 must return a jobId instead of blocking');
+
+          const finished = await client.callTool('codex_wait', {
+            jobIds: [unlimited.data.jobId],
+            mode: 'all',
+            waitSeconds: 30,
+          });
+          assert.equal(finished.data.timedOut, false);
+          assert.equal(finished.data.jobs[0].status, 'completed', 'unlimited job must not be killed by a zero-delay timer');
+          assert.equal(finished.data.jobs[0].finalMessage, 'UNLIMITED_DONE');
+
+          const readyFile = path.join(sb.signalsDir, 'held.ready');
+          const releaseFile = path.join(sb.signalsDir, 'held.release');
+          const held = await client.callTool('codex_run', {
+            cwd: ws,
+            sandbox: 'workspace-write',
+            title: 'unlimited-held-job',
+            agyConversationId: convId,
+            timeoutMs: 0,
+            waitSeconds: 0,
+            prompt: makeMockPrompt({
+              readyFile,
+              waitForFile: releaseFile,
+              maxWaitMs: 30000,
+              finalMessage: 'SHOULD_NOT_FINISH',
+            }),
+          });
+          assert.equal(held.data.ok, true);
+          assert.ok(await waitForCondition(() => fs.existsSync(readyFile), 10000, 25), 'held unlimited job must start');
+
+          const cancelRes = await client.callTool('codex_cancel', { jobId: held.data.jobId });
+          assert.equal(cancelRes.data.ok, true);
+          const heldFinal = await client.callTool('codex_wait', {
+            jobIds: [held.data.jobId],
+            mode: 'all',
+            waitSeconds: 10,
+          });
+          assert.equal(heldFinal.data.jobs[0].status, 'cancelled');
+
+          // Cancelled unlimited writer must release the worktree lock for the next writer.
+          const afterCancel = await client.callTool('codex_run', {
+            cwd: ws,
+            sandbox: 'workspace-write',
+            title: 'after-cancel',
+            agyConversationId: convId,
+            timeoutMs: 20000,
+            prompt: makeMockPrompt({ delayMs: 40, finalMessage: 'LOCK_RELEASED' }),
+          });
+          assert.equal(afterCancel.data.ok, true, `worktree lock not released: ${JSON.stringify(afterCancel.data)}`);
+          assert.equal(afterCancel.data.status, 'completed');
+          assert.equal(afterCancel.data.finalMessage, 'LOCK_RELEASED');
+
+          const finite = await client.callTool('codex_run', {
+            cwd: ws,
+            sandbox: 'read-only',
+            title: 'finite-timeout-job',
+            agyConversationId: convId,
+            timeoutMs: 5_000,
+            waitSeconds: 0,
+            prompt: makeMockPrompt({ delayMs: 6_500, finalMessage: 'SHOULD_TIMEOUT' }),
+          });
+          assert.equal(finite.data.ok, true);
+          const finiteFinal = await client.callTool('codex_wait', {
+            jobIds: [finite.data.jobId],
+            mode: 'all',
+            waitSeconds: 20,
+          });
+          assert.equal(finiteFinal.data.jobs[0].status, 'timed_out', 'finite timeout behavior must be unchanged');
+          assert.equal(client.stdoutPollution.length, 0);
+        } finally {
+          await client.stop();
+        }
+        return `timeoutMs:0 returned a jobId, completed without a timer, cancelled on demand, and released the write lock; finite 5s timeout still fired`;
       });
 
       // 10.2 notifications/cancelled cancelling codex_wait does NOT cancel background job

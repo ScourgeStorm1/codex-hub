@@ -116,10 +116,10 @@ const TOOLS = [
         },
         timeoutMs: {
           type: 'integer',
-          minimum: MIN_TIMEOUT_MS,
+          minimum: 0,
           maximum: MAX_TIMEOUT_MS,
           default: DEFAULT_TIMEOUT_MS,
-          description: `Execution timeout in milliseconds (${MIN_TIMEOUT_MS}..${MAX_TIMEOUT_MS}, default: ${DEFAULT_TIMEOUT_MS}).`,
+          description: `Execution timeout in milliseconds. 0 disables the timeout (unlimited; with waitSeconds omitted the call returns a jobId immediately, while an explicit waitSeconds 1..${MAX_WAIT_SECONDS} still waits up to that window), otherwise ${MIN_TIMEOUT_MS}..${MAX_TIMEOUT_MS} (default: ${DEFAULT_TIMEOUT_MS}).`,
         },
         waitSeconds: {
           type: 'integer',
@@ -189,10 +189,10 @@ const TOOLS = [
         },
         timeoutMs: {
           type: 'integer',
-          minimum: MIN_TIMEOUT_MS,
+          minimum: 0,
           maximum: MAX_TIMEOUT_MS,
           default: DEFAULT_TIMEOUT_MS,
-          description: `Execution timeout in milliseconds (${MIN_TIMEOUT_MS}..${MAX_TIMEOUT_MS}, default: ${DEFAULT_TIMEOUT_MS}).`,
+          description: `Execution timeout in milliseconds. 0 disables the timeout (unlimited; with waitSeconds omitted the call returns a jobId immediately, while an explicit waitSeconds 1..${MAX_WAIT_SECONDS} still waits up to that window), otherwise ${MIN_TIMEOUT_MS}..${MAX_TIMEOUT_MS} (default: ${DEFAULT_TIMEOUT_MS}).`,
         },
         waitSeconds: {
           type: 'integer',
@@ -278,10 +278,10 @@ const TOOLS = [
         },
         timeoutMs: {
           type: 'integer',
-          minimum: MIN_TIMEOUT_MS,
+          minimum: 0,
           maximum: MAX_TIMEOUT_MS,
           default: DEFAULT_TIMEOUT_MS,
-          description: `Execution timeout in milliseconds (${MIN_TIMEOUT_MS}..${MAX_TIMEOUT_MS}, default: ${DEFAULT_TIMEOUT_MS}).`,
+          description: `Execution timeout in milliseconds. 0 disables the timeout (unlimited; with waitSeconds omitted the call returns a jobId immediately, while an explicit waitSeconds 1..${MAX_WAIT_SECONDS} still waits up to that window), otherwise ${MIN_TIMEOUT_MS}..${MAX_TIMEOUT_MS} (default: ${DEFAULT_TIMEOUT_MS}).`,
         },
         waitSeconds: {
           type: 'integer',

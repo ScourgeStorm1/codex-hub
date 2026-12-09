@@ -115,6 +115,9 @@ No. Codex Hub strictly reuses your existing `~/.codex` login and `config.toml`, 
 **Q: What's the difference between Archive and Delete?**  
 **Archive** hides finished sessions in a collapsible drawer so you can restore them anytime; **Delete** permanently removes the session record.
 
+**Q: Will a task be killed after the default 20 minutes?**  
+Yes. Each run defaults to a 20-minute timeout, adjustable with `timeoutMs`. Pass `timeoutMs: 0` to disable it; with `waitSeconds` omitted the call switches to async and returns a `jobId` immediately, which you poll with `codex_wait` (an explicit `waitSeconds` still waits up to that window). To change the default, set `CODEX_HUB_DEFAULT_TIMEOUT_MS` in the `env` block of `mcp_config.json` (`0` means unlimited).
+
 **Q: How do I uninstall?**  
 Uninstall via AGY Market, or delete `~/.gemini/config/plugins/codex-hub`.
 

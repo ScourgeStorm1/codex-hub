@@ -115,6 +115,9 @@ node scripts/sync-to-agy.mjs
 **Q：归档和删除有什么区别？**  
 **归档**只是把结案任务收进抽屉隐藏，完整记录随时可一键恢复；**删除**才会彻底清空该会话记录。
 
+**Q：任务超过默认 20 分钟会被中断吗？**  
+会。单次执行默认 20 分钟，可用 `timeoutMs` 调整；传 `timeoutMs: 0` 可关闭超时（不传 `waitSeconds` 时自动转异步并立即返回 `jobId`，之后用 `codex_wait` 轮询；显式 `waitSeconds` 仍按该值等待）。想改默认值，在 `mcp_config.json` 的 `env` 中设置 `CODEX_HUB_DEFAULT_TIMEOUT_MS`（`0` 表示不限时）。
+
 **Q：不想要了怎么卸载？**  
 在 AGY Market 一键卸载，或直接删除 `~/.gemini/config/plugins/codex-hub` 目录即可。
 

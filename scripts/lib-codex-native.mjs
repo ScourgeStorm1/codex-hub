@@ -40,8 +40,32 @@ export const ALLOWED_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh']);
 export const ALLOWED_LIST_SCOPES = new Set(['all', 'current']);
 export const ALLOWED_WAIT_MODES = new Set(['any', 'all']);
 export const MIN_TIMEOUT_MS = 5_000;
-export const DEFAULT_TIMEOUT_MS = 1_200_000;
+export const TIMEOUT_UNLIMITED_MS = 0;
 export const MAX_TIMEOUT_MS = 1_200_000;
+const BUILTIN_DEFAULT_TIMEOUT_MS = 1_200_000;
+const DEFAULT_TIMEOUT_ENV = 'CODEX_HUB_DEFAULT_TIMEOUT_MS';
+
+function resolveDefaultTimeoutMs() {
+  const raw = process.env[DEFAULT_TIMEOUT_ENV];
+  if (raw === undefined || raw.trim() === '') return BUILTIN_DEFAULT_TIMEOUT_MS;
+  const parsed = Number(raw);
+  if (
+    !Number.isInteger(parsed) ||
+    parsed < TIMEOUT_UNLIMITED_MS ||
+    parsed > MAX_TIMEOUT_MS ||
+    (parsed !== TIMEOUT_UNLIMITED_MS && parsed < MIN_TIMEOUT_MS)
+  ) {
+    console.error(
+      `[codex-hub] Ignoring invalid ${DEFAULT_TIMEOUT_ENV}="${raw}" ` +
+        `(expected 0 for unlimited, or ${MIN_TIMEOUT_MS}..${MAX_TIMEOUT_MS}); ` +
+        `using ${BUILTIN_DEFAULT_TIMEOUT_MS}.`,
+    );
+    return BUILTIN_DEFAULT_TIMEOUT_MS;
+  }
+  return parsed;
+}
+
+export const DEFAULT_TIMEOUT_MS = resolveDefaultTimeoutMs();
 export const MIN_WAIT_SECONDS = 0;
 export const MAX_WAIT_SECONDS = 120;
 export const DEFAULT_WAIT_SECONDS = 60;
@@ -1717,9 +1741,13 @@ function validateTimeoutParam(rawTimeout) {
     throw new Error(`timeoutMs must be a finite number (got ${typeof rawTimeout})`);
   }
   const intVal = Math.trunc(rawTimeout);
-  if (intVal !== rawTimeout || intVal < MIN_TIMEOUT_MS || intVal > MAX_TIMEOUT_MS) {
+  if (intVal !== rawTimeout) {
+    throw new Error(`timeoutMs must be an integer (got ${rawTimeout})`);
+  }
+  if (intVal === TIMEOUT_UNLIMITED_MS) return intVal;
+  if (intVal < MIN_TIMEOUT_MS || intVal > MAX_TIMEOUT_MS) {
     throw new Error(
-      `timeoutMs must be an integer between ${MIN_TIMEOUT_MS} and ${MAX_TIMEOUT_MS} (got ${rawTimeout})`,
+      `timeoutMs must be 0 (unlimited) or an integer between ${MIN_TIMEOUT_MS} and ${MAX_TIMEOUT_MS} (got ${rawTimeout})`,
     );
   }
   return intVal;
@@ -2015,7 +2043,13 @@ export function validateRunParams(raw = {}, { allowSignal = false } = {}) {
   const model = validateOptionalModel(raw.model);
   const effort = validateOptionalEffort(raw.effort);
   const timeoutMs = validateTimeoutParam(raw.timeoutMs);
-  const waitSeconds = validateOptionalWaitSeconds(raw.waitSeconds, { defaultValue: undefined });
+  const requestedWaitSeconds = validateOptionalWaitSeconds(raw.waitSeconds, {
+    defaultValue: undefined,
+  });
+  const waitSeconds =
+    requestedWaitSeconds === undefined && timeoutMs === TIMEOUT_UNLIMITED_MS
+      ? 0
+      : requestedWaitSeconds;
 
   return {
     cwd: raw.cwd.trim(),
@@ -2082,7 +2116,13 @@ export function validateResumeParams(raw = {}, { allowSignal = false } = {}) {
     }
   }
   const timeoutMs = validateTimeoutParam(raw.timeoutMs);
-  const waitSeconds = validateOptionalWaitSeconds(raw.waitSeconds, { defaultValue: undefined });
+  const requestedWaitSeconds = validateOptionalWaitSeconds(raw.waitSeconds, {
+    defaultValue: undefined,
+  });
+  const waitSeconds =
+    requestedWaitSeconds === undefined && timeoutMs === TIMEOUT_UNLIMITED_MS
+      ? 0
+      : requestedWaitSeconds;
 
   return {
     sessionId: raw.sessionId,
@@ -2146,7 +2186,13 @@ export function validateReviewParams(raw = {}, { allowSignal = false } = {}) {
   const model = validateOptionalModel(raw.model);
   const effort = validateOptionalEffort(raw.effort);
   const timeoutMs = validateTimeoutParam(raw.timeoutMs);
-  const waitSeconds = validateOptionalWaitSeconds(raw.waitSeconds, { defaultValue: undefined });
+  const requestedWaitSeconds = validateOptionalWaitSeconds(raw.waitSeconds, {
+    defaultValue: undefined,
+  });
+  const waitSeconds =
+    requestedWaitSeconds === undefined && timeoutMs === TIMEOUT_UNLIMITED_MS
+      ? 0
+      : requestedWaitSeconds;
 
   return {
     cwd: raw.cwd.trim(),
@@ -5457,16 +5503,22 @@ function isBindingTerminal(binding) {
 /**
  * Strict running-state lease check (P1-5):
  * A binding is running ONLY if it is non-terminal, has `running === true`,
- * holds a live `runningPid`, AND has an unexpired `leaseExpiresAtMs > Date.now()`.
+ * holds a live `runningPid`, AND either has an unbounded lease (`timeoutMs: 0`)
+ * or an unexpired `leaseExpiresAtMs > Date.now()`.
  * Dead or PID-less `running: true` states can NEVER bypass the native `archived === 0` filter.
  */
 function resolveEffectiveRunning(binding) {
   if (!binding || binding.running !== true || isBindingTerminal(binding)) return false;
   if (!Number.isInteger(binding.runningPid) || binding.runningPid <= 0) return false;
+  if (binding.leaseUnbounded === true) return isPidAlive(binding.runningPid);
   if (typeof binding.leaseExpiresAtMs !== 'number' || binding.leaseExpiresAtMs <= Date.now()) {
     return false;
   }
   return isPidAlive(binding.runningPid);
+}
+
+function computeLeaseExpiresAtMs(timeoutMs) {
+  return timeoutMs === TIMEOUT_UNLIMITED_MS ? null : Date.now() + timeoutMs + LEASE_GRACE_MS;
 }
 
 // ============================================================================
@@ -5858,6 +5910,7 @@ function clearBindingRunningIfMatchingPid(sessionId, targetPid) {
       cur.activeRunId = null;
       cur.runningPid = null;
       cur.leaseExpiresAtMs = null;
+      cur.leaseUnbounded = false;
       cur.revision = (cur.revision || 0) + 1;
       cur.updatedAt = new Date().toISOString();
       saveBindingAtomic(cur);
@@ -8929,7 +8982,10 @@ function runCodexJsonlProcess({
       }
     }
 
-    const timer = setTimeout(() => forceTerminate(true), timeoutMs);
+    const timer =
+      timeoutMs === TIMEOUT_UNLIMITED_MS
+        ? null
+        : setTimeout(() => forceTerminate(true), timeoutMs);
 
     const handleJsonLine = (rawLine) => {
       const line = rawLine.trim();
@@ -9350,7 +9406,8 @@ export async function dispatchCodexRun(rawParams = {}, internalOptions = {}) {
   const { jobId, entry } = admission;
   const startedAt = entry.job.startedAt;
   const runId = crypto.randomUUID();
-  const leaseExpiresAtMs = Date.now() + timeoutMs + LEASE_GRACE_MS;
+  const leaseUnbounded = timeoutMs === TIMEOUT_UNLIMITED_MS;
+  const leaseExpiresAtMs = computeLeaseExpiresAtMs(timeoutMs);
   const isAsyncMode = waitSeconds !== undefined;
   // #11: Account for snapshot + spawn time inside waitSeconds deadline budget
   const waitDeadlineMs = isAsyncMode && waitSeconds > 0 ? Date.now() + waitSeconds * 1000 : 0;
@@ -9488,6 +9545,7 @@ export async function dispatchCodexRun(rawParams = {}, internalOptions = {}) {
               activeRunId: runId,
               runningPid: pid || null,
               leaseExpiresAtMs,
+              leaseUnbounded,
               archived: false,
               deleted: false,
               revision: (existing?.revision || 0) + 1,
@@ -9662,6 +9720,7 @@ export async function dispatchCodexRun(rawParams = {}, internalOptions = {}) {
             activeRunId: null,
             runningPid: null,
             leaseExpiresAtMs: null,
+            leaseUnbounded: false,
             archived: false,
             deleted: false,
             revision: (current?.revision || 0) + 1,
@@ -9757,6 +9816,7 @@ export async function dispatchCodexRun(rawParams = {}, internalOptions = {}) {
             current.activeRunId = null;
             current.runningPid = null;
             current.leaseExpiresAtMs = null;
+            current.leaseUnbounded = false;
             current.revision = (current.revision || 0) + 1;
             current.updatedAt = new Date().toISOString();
             saveBindingAtomic(current);
@@ -9959,7 +10019,8 @@ export async function dispatchCodexResume(rawParams = {}, internalOptions = {}) 
   const { jobId, entry } = admission;
   const startedAt = entry.job.startedAt;
   const runId = crypto.randomUUID();
-  const leaseExpiresAtMs = Date.now() + timeoutMs + LEASE_GRACE_MS;
+  const leaseUnbounded = timeoutMs === TIMEOUT_UNLIMITED_MS;
+  const leaseExpiresAtMs = computeLeaseExpiresAtMs(timeoutMs);
   const isAsyncMode = waitSeconds !== undefined;
   const waitDeadlineMs = isAsyncMode && waitSeconds > 0 ? Date.now() + waitSeconds * 1000 : 0;
 
@@ -10040,6 +10101,7 @@ export async function dispatchCodexResume(rawParams = {}, internalOptions = {}) 
       binding.activeRunId = runId;
       binding.runningPid = process.pid; // replaced with child.pid immediately on spawn
       binding.leaseExpiresAtMs = leaseExpiresAtMs;
+      binding.leaseUnbounded = leaseUnbounded;
       binding.archived = false;
       binding.deleted = false;
       binding.revision = (binding.revision || 0) + 1;
@@ -10313,6 +10375,7 @@ export async function dispatchCodexResume(rawParams = {}, internalOptions = {}) 
           activeRunId: null,
           runningPid: null,
           leaseExpiresAtMs: null,
+          leaseUnbounded: false,
           archived: false,
           deleted: false,
           revision: (current.revision || 0) + 1,
@@ -10401,6 +10464,7 @@ export async function dispatchCodexResume(rawParams = {}, internalOptions = {}) 
           cur.activeRunId = null;
           cur.runningPid = null;
           cur.leaseExpiresAtMs = null;
+          cur.leaseUnbounded = false;
           cur.revision = (cur.revision || 0) + 1;
           cur.updatedAt = new Date().toISOString();
           saveBindingAtomic(cur);
@@ -10642,7 +10706,8 @@ export async function dispatchCodexFork(rawParams = {}, internalOptions = {}) {
   const { jobId, entry } = admission;
   const startedAt = entry.job.startedAt;
   const runId = crypto.randomUUID();
-  const leaseExpiresAtMs = Date.now() + timeoutMs + LEASE_GRACE_MS;
+  const leaseUnbounded = timeoutMs === TIMEOUT_UNLIMITED_MS;
+  const leaseExpiresAtMs = computeLeaseExpiresAtMs(timeoutMs);
   const isAsyncMode = waitSeconds !== undefined;
   const waitDeadlineMs = isAsyncMode && waitSeconds > 0 ? Date.now() + waitSeconds * 1000 : 0;
 
@@ -10779,6 +10844,7 @@ export async function dispatchCodexFork(rawParams = {}, internalOptions = {}) {
               activeRunId: runId,
               runningPid: pid || null,
               leaseExpiresAtMs,
+              leaseUnbounded,
               archived: false,
               deleted: false,
               revision: (existing?.revision || 0) + 1,
@@ -10949,6 +11015,7 @@ export async function dispatchCodexFork(rawParams = {}, internalOptions = {}) {
             activeRunId: null,
             runningPid: null,
             leaseExpiresAtMs: null,
+            leaseUnbounded: false,
             archived: false,
             deleted: false,
             revision: (current?.revision || 0) + 1,
@@ -11040,6 +11107,7 @@ export async function dispatchCodexFork(rawParams = {}, internalOptions = {}) {
             current.activeRunId = null;
             current.runningPid = null;
             current.leaseExpiresAtMs = null;
+            current.leaseUnbounded = false;
             current.revision = (current.revision || 0) + 1;
             current.updatedAt = new Date().toISOString();
             saveBindingAtomic(current);
@@ -11220,7 +11288,8 @@ export async function dispatchCodexReview(rawParams = {}, internalOptions = {}) 
   const { jobId, entry } = admission;
   const startedAt = entry.job.startedAt;
   const runId = crypto.randomUUID();
-  const leaseExpiresAtMs = Date.now() + timeoutMs + LEASE_GRACE_MS;
+  const leaseUnbounded = timeoutMs === TIMEOUT_UNLIMITED_MS;
+  const leaseExpiresAtMs = computeLeaseExpiresAtMs(timeoutMs);
   const isAsyncMode = waitSeconds !== undefined;
   const waitDeadlineMs = isAsyncMode && waitSeconds > 0 ? Date.now() + waitSeconds * 1000 : 0;
 
@@ -11385,6 +11454,7 @@ export async function dispatchCodexReview(rawParams = {}, internalOptions = {}) 
               activeRunId: runId,
               runningPid: pid || null,
               leaseExpiresAtMs,
+              leaseUnbounded,
               archived: false,
               deleted: false,
               revision: (existing?.revision || 0) + 1,
@@ -11484,6 +11554,7 @@ export async function dispatchCodexReview(rawParams = {}, internalOptions = {}) 
             activeRunId: null,
             runningPid: null,
             leaseExpiresAtMs: null,
+            leaseUnbounded: false,
             archived: false,
             deleted: false,
             revision: (current?.revision || 0) + 1,
@@ -11575,6 +11646,7 @@ export async function dispatchCodexReview(rawParams = {}, internalOptions = {}) 
             current.activeRunId = null;
             current.runningPid = null;
             current.leaseExpiresAtMs = null;
+            current.leaseUnbounded = false;
             current.revision = (current.revision || 0) + 1;
             current.updatedAt = new Date().toISOString();
             saveBindingAtomic(current);
@@ -11704,6 +11776,7 @@ export async function archiveCodexSession(sessionId, { signal } = {}) {
           existing.activeRunId = null;
           existing.runningPid = null;
           existing.leaseExpiresAtMs = null;
+          existing.leaseUnbounded = false;
           existing.archived = true;
           existing.archivedAt = now;
           existing.revision = (existing.revision || 0) + 1;
@@ -11777,6 +11850,7 @@ export async function unarchiveCodexSession(sessionId, { signal } = {}) {
           existing.activeRunId = null;
           existing.runningPid = null;
           existing.leaseExpiresAtMs = null;
+          existing.leaseUnbounded = false;
           existing.archived = false;
           existing.archivedAt = null;
           existing.revision = (existing.revision || 0) + 1;
@@ -11898,6 +11972,7 @@ export async function deleteCodexSession(sessionId, { signal } = {}) {
             existing.activeRunId = null;
             existing.runningPid = null;
             existing.leaseExpiresAtMs = null;
+            existing.leaseUnbounded = false;
             existing.cleanupPending = true;
             existing.revision = (existing.revision || 0) + 1;
             existing.updatedAt = new Date().toISOString();
